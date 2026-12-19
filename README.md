@@ -1,6 +1,6 @@
 # Pulse Worker
 
-Monitor your projects from your own Cloudflare account, even when your laptop is off. Pulse checks Supabase REST connectivity, Vercel production aliases, running Expo builds, and app versions on the Vietnamese App Store and Google Play. Discord alerts are optional.
+Monitor your projects from your own Cloudflare account, even when your laptop is off. Pulse checks Supabase Auth connectivity and API key validity, Vercel production aliases, running Expo builds, and app versions on the Vietnamese App Store and Google Play. Discord alerts are optional.
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/silverit/pulse-worker)
 

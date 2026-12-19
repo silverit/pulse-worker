@@ -167,10 +167,19 @@ export class Monitor extends DurableObject {
         this.tickets.set(ticket, Date.now() + 15000);
         return reply({ ticket });
       }
-      case "add": {
+      case "add":
+      case "edit": {
         const { kind, name, id, key = "", team = "" } = cmd.source || {};
+        const prior = cmd.action === "edit" ? item : null;
+        if (cmd.action === "edit" && (!prior || prior.kind !== kind))
+          return fail();
+        const changed =
+          prior && (prior.id !== id || (prior.team || "") !== team);
+        const credential =
+          key || (changed && kind === "supabase" ? "" : prior?.key);
         if (
-          s.items.length >= 30 ||
+          (!prior && s.items.length >= 30) ||
+          (kind === "supabase" && !/^[a-z0-9]{20}$/.test(id)) ||
           !Object.hasOwn(services, kind) ||
           typeof kind !== "string" ||
           ![name, id, key, team].every((v) => typeof v === "string") ||
@@ -180,9 +189,25 @@ export class Monitor extends DurableObject {
           id.length > 160 ||
           key.length > 3000 ||
           team.length > 90 ||
-          (!["ios", "android"].includes(kind) && !key)
+          (!["ios", "android"].includes(kind) && !credential)
         )
           return fail();
+        if (prior) {
+          if (changed) {
+            delete prior.result;
+            prior.samples = [];
+            s.outbox = s.outbox.filter((e) => e.uid !== prior.uid);
+          }
+          Object.assign(prior, {
+            name,
+            id,
+            key: credential || "",
+            team,
+            due: 0,
+            revision: (prior.revision || 0) + 1,
+          });
+          break;
+        }
         s.items.push({
           uid: crypto.randomUUID(),
           kind,
@@ -290,14 +315,14 @@ export class Monitor extends DurableObject {
       .sort((a, b) => a.due - b.due)
       .slice(0, 5);
     const results = await Promise.all(
-      batch.map(async (i) => [i.uid, await check(i)]),
+      batch.map(async (i) => [i.uid, i.revision, await check(i)]),
     );
     // Re-read after outbound I/O so concurrent edits and deletions survive.
     const s = this.read();
     if (s.paused || !s.items.length) return;
-    for (const [uid, data] of results) {
+    for (const [uid, revision, data] of results) {
       const item = s.items.find((i) => i.uid === uid);
-      if (!item) continue;
+      if (!item || item.revision !== revision) continue;
       const old = item.result,
         next = { ...data, time: Date.now() };
       item.result = next;

@@ -24,6 +24,8 @@ const mf = new Miniflare({
       messages.push(await req.json());
       return new Response(null, { status: 204 });
     }
+    assert.equal(new URL(req.url).pathname, "/auth/v1/settings");
+    assert.equal(req.headers.get("apikey"), "test-only");
     calls++;
     return new Response("", { status: calls === 2 ? 401 : 200 });
   },
@@ -130,6 +132,20 @@ try {
   });
   await post("pause", { paused: true });
   assert.equal((await post("refresh")).status, 400);
+  const uid = s.items[0].uid;
+  const edit = (id, key = "") =>
+    post("edit", {
+      uid,
+      source: { kind: "supabase", name: "Updated", id, key },
+    });
+  const updated = await (await edit("a".repeat(20))).json();
+  assert.equal(updated.items[0].name, "Updated");
+  assert.deepEqual(updated.items[0].samples, s.items[0].samples);
+  assert.equal((await edit("b".repeat(20))).status, 400);
+  const changed = await (await edit("b".repeat(20), "replacement")).json();
+  assert.equal(changed.items[0].uid, uid);
+  assert.deepEqual(changed.items[0].samples, []);
+  assert.ok(!JSON.stringify(changed).includes("replacement"));
   await post("reset");
   assert.equal((await (await post("read")).json()).items.length, 0);
   console.log(

@@ -38,9 +38,12 @@ export async function check({ kind, id, key, team }) {
     }
     if (kind === "supabase" && /^[a-z0-9]{20}$/.test(id) && key) {
       const start = Date.now();
-      const res = await read("https://" + id + ".supabase.co/rest/v1/", {
-        headers: { apikey: key },
-      });
+      const res = await read(
+        "https://" + id + ".supabase.co/auth/v1/settings",
+        {
+          headers: { apikey: key },
+        },
+      );
       await res.body?.cancel();
       return { value: "Đã kết nối", ms: Date.now() - start };
     }
@@ -93,6 +96,16 @@ export async function check({ kind, id, key, team }) {
     if (typeof window !== "undefined" && e instanceof TypeError)
       return reply("Lỗi mạng hoặc CORS · thử bản cục bộ", true);
     const code = e instanceof Error ? e.message : "";
+    if (kind === "supabase") {
+      if (code === "401")
+        return reply("401 · Kiểm tra quyền và khóa dự án", true);
+      if (code === "403") return reply("403 · Truy cập bị chặn", true);
+      if (e.name === "TimeoutError")
+        return reply("Supabase quá thời gian phản hồi", true);
+      if (e instanceof TypeError)
+        return reply("Không kết nối được · kiểm tra Project ref", true);
+      if (/^5\d\d$/.test(code)) return reply("Supabase lỗi " + code, true);
+    }
     return reply(
       ["401", "403"].includes(code)
         ? "Kiểm tra quyền truy cập"
