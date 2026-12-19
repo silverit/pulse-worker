@@ -7,6 +7,7 @@ const dir = fileURLToPath(new URL(".", import.meta.url));
 const token = crypto.randomUUID(),
   secret = crypto.randomUUID();
 const auth = { Authorization: "Bearer " + token };
+const destinations = [];
 let calls = 0,
   messages = [];
 const mf = new Miniflare({
@@ -19,6 +20,7 @@ const mf = new Miniflare({
   bindings: { PULSE_TOKEN: token, EXPO_SECRET: secret },
   outboundService: async (req) => {
     if (req.url.startsWith("https://discord.com/")) {
+      destinations.push(req.url.split("?")[0]);
       messages.push(await req.json());
       return new Response(null, { status: 204 });
     }
@@ -66,14 +68,42 @@ try {
   ws.addEventListener("message", (e) => {
     checked = !!JSON.parse(e.data).items[0]?.result;
   });
-  await post("discord", {
-    url:
-      "https://discord.com/api/webhooks/" +
-      "1".repeat(18) +
-      "/" +
-      "x".repeat(50),
-    types: ["failure", "recovery"],
-  });
+  const webhook = (n) =>
+    "https://discord.com/api/webhooks/" +
+    "1".repeat(18) +
+    "/" +
+    String(n).repeat(50);
+  const types = ["failure", "recovery", "change"];
+  const configured = await (
+    await post("discord", { url: webhook(1), types })
+  ).json();
+  assert.ok(configured.routes.default);
+  const routes = {
+    incidents: webhook(2),
+    uptime: webhook(3),
+    deployments: webhook(4),
+    builds: webhook(5),
+    releases: webhook(6),
+  };
+  assert.equal(
+    (
+      await post("discord", {
+        types,
+        routes: { ...routes, builds: "https://example.com" },
+      })
+    ).status,
+    400,
+  );
+  const saved = await (await post("discord", { types, routes })).json();
+  assert.ok(saved.routes.default);
+  assert.ok(!JSON.stringify(saved).includes("discord.com"));
+  for (const [channel, url] of Object.entries(routes)) {
+    assert.equal((await post("test", { channel })).status, 200);
+    assert.equal(destinations.pop(), url);
+    assert.equal(messages.pop().embeds.length, 1);
+  }
+  await post("discord", { types, routes: { builds: null } });
+  assert.equal((await post("test", { channel: "builds" })).status, 400);
   await post("add", {
     source: {
       kind: "supabase",
@@ -91,8 +121,13 @@ try {
   assert.equal(s.items[0].result.issue, undefined);
   assert.ok(!JSON.stringify(s).includes("test-only"));
   assert.ok(!JSON.stringify(s).includes("discord.com"));
-  assert.match(messages[0].content, /Kiểm tra quyền/);
-  assert.match(messages[1].content, /→ Đã kết nối/);
+  assert.deepEqual(destinations, [routes.incidents, routes.uptime]);
+  assert.match(JSON.stringify(messages[0].embeds), /Kiểm tra quyền/);
+  assert.match(JSON.stringify(messages[1].embeds), /Đã kết nối/);
+  await post("disconnect");
+  assert.deepEqual((await (await post("read")).json()).routes, {
+    default: false,
+  });
   await post("pause", { paused: true });
   assert.equal((await post("refresh")).status, 400);
   await post("reset");

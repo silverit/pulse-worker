@@ -68,3 +68,30 @@ test("webhooks go only to Discord without mentions", async (t) => {
     { parse: [] },
   );
 });
+import { notification } from "./discord.mjs";
+test("route changes, fallback, muted sources and disabled event types", () => {
+  const prev = { value: "old" },
+    next = { value: "new", time: Date.now() };
+  for (const [kind, channel] of Object.entries({
+    vercel: "deployments",
+    expo: "builds",
+    ios: "releases",
+    android: "releases",
+  })) {
+    const item = { kind, id: "example", name: "Test", key: "private-test-key" };
+    const routes = { [channel]: "test", default: "fallback" };
+    const result = notification(item, prev, next, ["change"], routes);
+    assert.equal(result.target, channel);
+    assert.ok(!JSON.stringify(result).includes(item.key));
+    assert.equal(
+      notification(item, prev, next, ["change"], { default: "test" }).target,
+      "default",
+    );
+    assert.equal(notification(item, prev, next, ["change"], {}), undefined);
+    assert.equal(notification(item, prev, next, [], routes), undefined);
+    assert.equal(
+      notification({ ...item, alerts: false }, prev, next, ["change"], routes),
+      undefined,
+    );
+  }
+});

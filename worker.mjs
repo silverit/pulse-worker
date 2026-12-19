@@ -1,6 +1,12 @@
 import { DurableObject } from "cloudflare:workers";
 import { check } from "./check.mjs";
-import { notify, shouldNotify, validWebhook } from "./discord.mjs";
+import {
+  channels,
+  notification,
+  notify,
+  testEmbed,
+  validWebhook,
+} from "./discord.mjs";
 
 const services = {
   ios: ["App Store", 300],
@@ -15,6 +21,7 @@ const empty = () => ({
   paused: false,
   types: ["failure", "recovery", "change"],
   webhook: "",
+  routes: {},
   outbox: [],
 });
 const headers = {
@@ -26,12 +33,16 @@ const headers = {
 const reply = (data, status = 200) => Response.json(data, { headers, status });
 const fail = (status = 400) => reply({ error: true }, status);
 const label = (r) => r.value || "Không có build đang chạy";
+const hooks = (s) => ({ ...s.routes, default: s.webhook });
 const snapshot = (s) => ({
   items: s.items.map(({ key, ...item }) => item),
   events: s.events,
   paused: s.paused,
   types: s.types,
   webhook: !!s.webhook,
+  routes: Object.fromEntries(
+    Object.entries(hooks(s)).map(([channel, url]) => [channel, !!url]),
+  ),
   delivery: s.delivery,
 });
 const encoder = new TextEncoder();
@@ -112,7 +123,7 @@ export class Monitor extends DurableObject {
   async schedule(s) {
     if (s.paused || !s.items.length) return this.ctx.storage.deleteAlarm();
     const times = s.items.map((i) => i.due);
-    if (s.outbox.length) times.push(s.outbox[0].due);
+    if (s.outbox.length) times.push(...s.outbox.map((job) => job.due));
     await this.ctx.storage.setAlarm(
       Math.max(Date.now() + 100, Math.min(...times)),
     );
@@ -202,10 +213,13 @@ export class Monitor extends DurableObject {
         for (const i of s.items) i.due = 0;
         break;
       case "test": {
-        const url = cmd.url || s.webhook;
+        const channel = cmd.channel ?? "default";
+        if (typeof channel !== "string" || !Object.hasOwn(channels, channel))
+          return fail();
+        const url = cmd.url || hooks(s)[channel];
         if (!validWebhook(url)) return fail();
         try {
-          await notify(url, "Pulse Cloud · Thông báo thử từ Worker.");
+          await notify(url, testEmbed(channel));
           return reply({ ok: true });
         } catch {
           return fail(502);
@@ -219,13 +233,38 @@ export class Monitor extends DurableObject {
           !cmd.types.every((t) => empty().types.includes(t))
         )
           return fail();
+        const edits = cmd.routes ?? {};
+        if (typeof edits !== "object" || Array.isArray(edits)) return fail();
+        const before = hooks(s);
+        const updated = { ...before };
+        if (cmd.url) updated.default = cmd.url;
+        for (const [channel, url] of Object.entries(edits)) {
+          if (
+            !Object.hasOwn(channels, channel) ||
+            (url !== null && !validWebhook(url))
+          )
+            return fail();
+          if (url === null) delete updated[channel];
+          else updated[channel] = url;
+        }
+        const { default: fallback, ...routes } = updated;
+        s.webhook = fallback || "";
+        s.routes = routes;
         s.types = cmd.types;
-        s.webhook = cmd.url || s.webhook;
-        s.outbox = [];
+        // Keep queued alerts only while the original destination remains enabled.
+        s.outbox = s.outbox.filter((job) => {
+          const target = job.target || "default";
+          return (
+            updated[target] &&
+            before[target] === updated[target] &&
+            (!job.category || s.types.includes(job.category))
+          );
+        });
         delete s.delivery;
         break;
       }
       case "disconnect":
+        s.routes = {};
         s.webhook = "";
         s.outbox = [];
         delete s.delivery;
@@ -274,15 +313,13 @@ export class Monitor extends DurableObject {
         : old?.issue
           ? "recovery"
           : "change";
-      if (
-        s.webhook &&
-        s.types.includes(category) &&
-        shouldNotify(old, next, item.alerts !== false)
-      ) {
+      const alert = notification(item, old, next, s.types, hooks(s));
+      if (alert) {
         s.outbox.push({
           uid,
           id: crypto.randomUUID(),
-          text: title + "\n" + detail,
+          ...alert,
+          category,
           due: 0,
           tries: 0,
         });
@@ -290,18 +327,19 @@ export class Monitor extends DurableObject {
       }
     }
     this.save(s);
-    const job = s.outbox[0];
+    const job = s.outbox.find((entry) => entry.due <= Date.now());
     if (job && job.due <= Date.now()) {
       let ok = true;
       try {
-        await notify(s.webhook, job.text);
+        await notify(hooks(s)[job.target || "default"], job.embed ?? job.text);
       } catch {
         ok = false;
       }
       const current = this.read();
-      const first = current.outbox[0];
+      const first = current.outbox.find((entry) => entry.id === job.id);
       if (first?.id === job.id) {
-        if (ok || ++first.tries >= 4) current.outbox.shift();
+        if (ok || ++first.tries >= 4)
+          current.outbox = current.outbox.filter((entry) => entry !== first);
         else first.due = Date.now() + 5000 * 2 ** first.tries;
         current.delivery = ok
           ? "Discord đã nhận thông báo."

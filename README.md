@@ -36,3 +36,17 @@ Optional signed webhooks trigger an extra check of the corresponding sources. Co
 Use Node.js 24 and Yarn Classic. Run `yarn install --frozen-lockfile`, then `yarn test` and `yarn verify`. Tests use simulated provider and Discord responses. For local testing copy `.dev.vars.example` to `.dev.vars`, set a private test password, then run `yarn dev`. Never commit credentials.
 
 For a manual deployment, run `yarn wrangler login`, `yarn deploy`, then `yarn wrangler secret put PULSE_TOKEN`.
+
+## Discord channels
+
+Save one default webhook or configure individual destinations in Pulse under Discord settings. Existing single webhooks remain the default. A dedicated destination takes precedence, and an event without either destination is skipped. Use private channels. The dashboard shows which webhooks exist without returning their URLs.
+
+| Channel | Event |
+| --- | --- |
+| Incidents | A source check fails |
+| Uptime | A failed check recovers |
+| Deployments | Vercel production revision changes |
+| Builds | Running Expo builds change |
+| Releases | An App Store or Google Play version changes |
+
+The first successful check establishes a baseline. The disappearance of an Expo build does not establish whether it succeeded. Webhook tests send a real embed only to the selected channel. Test messages do not change saved settings.
