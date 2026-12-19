@@ -2,6 +2,7 @@
   "name": "pulse-worker",
   "version": "1.0.0",
   "private": true,
+  "packageManager": "yarn@1.22.22",
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
