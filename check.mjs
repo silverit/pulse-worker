@@ -1,0 +1,107 @@
+const reply = (value, issue = false) => ({ value, issue });
+export async function check({ kind, id, key, team }) {
+  try {
+    if (
+      typeof id !== "string" ||
+      id.length > 160 ||
+      typeof key !== "string" ||
+      key.length > 3000
+    )
+      return reply("Thông tin không hợp lệ", true);
+    const read = async (url, options = {}) => {
+      const res = await fetch(url, {
+        ...options,
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+        redirect: "manual",
+        signal: AbortSignal.timeout(8500),
+        cache: "no-store",
+      });
+      if (!res.ok) throw new Error(String(res.status));
+      return res;
+    };
+    if (kind === "ios" && /^\d+$/.test(id)) {
+      const data = await (
+        await read("https://itunes.apple.com/lookup?country=vn&id=" + id)
+      ).json();
+      if (data.results?.[0]?.version) return reply(data.results[0].version);
+    }
+    if (kind === "android" && /^[a-zA-Z0-9_.]+$/.test(id)) {
+      // Public listing, undocumented field. Fail closed if its shape changes.
+      const html = await (
+        await read(
+          "https://play.google.com/store/apps/details?hl=en&gl=VN&id=" + id,
+        )
+      ).text();
+      const version = html.match(/"141":\[\[\["([\w. +-]{1,60})"\]\]/)?.[1];
+      if (version) return reply(version);
+    }
+    if (kind === "supabase" && /^[a-z0-9]{20}$/.test(id) && key) {
+      const start = Date.now();
+      const res = await read("https://" + id + ".supabase.co/rest/v1/", {
+        headers: { apikey: key },
+      });
+      await res.body?.cancel();
+      return { value: "Đã kết nối", ms: Date.now() - start };
+    }
+    const headers = { Authorization: "Bearer " + key };
+    if (kind === "vercel" && /^[\w.-]+$/.test(id) && key) {
+      const suffix = team ? "?teamId=" + encodeURIComponent(team) : "";
+      const alias = await (
+        await read("https://api.vercel.com/v4/aliases/" + id + suffix, {
+          headers,
+        })
+      ).json();
+      const deployment = alias.deploymentId || alias.deployment?.id;
+      if (!deployment) throw Error();
+      const data = await (
+        await read(
+          "https://api.vercel.com/v13/deployments/" +
+            encodeURIComponent(deployment) +
+            suffix,
+          { headers },
+        )
+      ).json();
+      const sha =
+        data.gitSource?.sha ||
+        data.meta?.githubCommitSha ||
+        data.meta?.gitlabCommitSha ||
+        data.meta?.bitbucketCommitSha;
+      return reply(sha || "Deploy " + deployment);
+    }
+    if (kind === "expo" && /^[a-f0-9-]{36}$/i.test(id) && key) {
+      const query =
+        "query Pulse($id: String!){ app { byId(appId:$id){ builds(offset:0,limit:20,filter:{status:IN_PROGRESS}){id platform status} } } }";
+      const data = await (
+        await read("https://api.expo.dev/graphql", {
+          method: "POST",
+          headers: { ...headers, "Content-Type": "application/json" },
+          body: JSON.stringify({ query, variables: { id } }),
+        })
+      ).json();
+      const builds = data.data?.app?.byId?.builds;
+      if (Array.isArray(builds))
+        return reply(
+          builds
+            .map((b) => b.platform + " " + b.id.slice(0, 7))
+            .sort()
+            .join(", "),
+        );
+    }
+    return reply("Không đọc được dữ liệu", true);
+  } catch (e) {
+    if (typeof window !== "undefined" && e instanceof TypeError)
+      return reply("Lỗi mạng hoặc CORS · thử bản cục bộ", true);
+    const code = e instanceof Error ? e.message : "";
+    return reply(
+      ["401", "403"].includes(code)
+        ? "Kiểm tra quyền truy cập"
+        : code === "404"
+          ? "Không tìm thấy"
+          : code === "429"
+            ? "Quá nhiều yêu cầu"
+            : "Không thể xác minh",
+      true,
+    );
+  }
+}

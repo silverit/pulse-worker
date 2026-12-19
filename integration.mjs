@@ -1,0 +1,105 @@
+import { Miniflare, Response } from "miniflare";
+import { fileURLToPath } from "node:url";
+import { createHmac } from "node:crypto";
+import assert from "node:assert/strict";
+import { setTimeout as wait } from "node:timers/promises";
+const dir = fileURLToPath(new URL(".", import.meta.url));
+const token = crypto.randomUUID(),
+  secret = crypto.randomUUID();
+const auth = { Authorization: "Bearer " + token };
+let calls = 0,
+  messages = [];
+const mf = new Miniflare({
+  modules: true,
+  modulesRoot: dir,
+  scriptPath: dir + "/worker.mjs",
+  modulesRules: [{ type: "ESModule", include: ["**/*.mjs"] }],
+  compatibilityDate: "2026-06-01",
+  durableObjects: { MONITOR: { className: "Monitor", useSQLite: true } },
+  bindings: { PULSE_TOKEN: token, EXPO_SECRET: secret },
+  outboundService: async (req) => {
+    if (req.url.startsWith("https://discord.com/")) {
+      messages.push(await req.json());
+      return new Response(null, { status: 204 });
+    }
+    calls++;
+    return new Response("", { status: calls === 2 ? 401 : 200 });
+  },
+});
+const post = (action, body = {}, headers = auth) =>
+  mf.dispatchFetch("http://worker/api", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ action, ...body }),
+  });
+async function until(test, timeout) {
+  const end = Date.now() + timeout;
+  while (!test()) {
+    assert.ok(Date.now() < end, "Timed out waiting for monitor");
+    await wait(100);
+  }
+}
+try {
+  assert.equal((await post("read", {}, {})).status, 401);
+  const hook = (signature) =>
+    mf.dispatchFetch("http://worker/hooks/expo", {
+      method: "POST",
+      headers: { "expo-signature": signature },
+      body: "{}",
+    });
+  assert.equal((await hook("invalid")).status, 401);
+  assert.equal(
+    (
+      await hook(
+        "sha1=" + createHmac("sha1", secret).update("{}").digest("hex"),
+      )
+    ).status,
+    200,
+  );
+  const ticket = (await (await post("ticket")).json()).ticket;
+  const live = await mf.dispatchFetch("http://worker/live", {
+    headers: { Upgrade: "websocket", "Sec-WebSocket-Protocol": ticket },
+  });
+  const ws = live.webSocket;
+  ws.accept();
+  let checked = false;
+  ws.addEventListener("message", (e) => {
+    checked = !!JSON.parse(e.data).items[0]?.result;
+  });
+  await post("discord", {
+    url:
+      "https://discord.com/api/webhooks/" +
+      "1".repeat(18) +
+      "/" +
+      "x".repeat(50),
+    types: ["failure", "recovery"],
+  });
+  await post("add", {
+    source: {
+      kind: "supabase",
+      name: "Example",
+      id: "a".repeat(20),
+      key: "test-only",
+    },
+  });
+  await until(() => checked, 5000);
+  assert.equal(messages.length, 0);
+  ws.close(1000);
+  await until(() => messages.length === 2, 45000);
+  const s = await (await post("read")).json();
+  assert.equal(s.events.length, 3);
+  assert.equal(s.items[0].result.issue, undefined);
+  assert.ok(!JSON.stringify(s).includes("test-only"));
+  assert.ok(!JSON.stringify(s).includes("discord.com"));
+  assert.match(messages[0].content, /Kiểm tra quyền/);
+  assert.match(messages[1].content, /→ Đã kết nối/);
+  await post("pause", { paused: true });
+  assert.equal((await post("refresh")).status, 400);
+  await post("reset");
+  assert.equal((await (await post("read")).json()).items.length, 0);
+  console.log(
+    "PASS · Worker authentication, webhook, WebSocket, alarms without dashboard, failure and recovery, reset",
+  );
+} finally {
+  await mf.dispose();
+}

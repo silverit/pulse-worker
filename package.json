@@ -1,0 +1,23 @@
+{
+  "name": "pulse-worker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "node --test check.test.mjs && node integration.mjs",
+    "verify": "wrangler deploy --dry-run"
+  },
+  "cloudflare": {
+    "bindings": {
+      "PULSE_TOKEN": {
+        "description": "Generate a unique random password of at least 32 ASCII characters. Save it in your password manager for the Pulse dashboard. Never use your Cloudflare API token."
+      }
+    }
+  },
+  "devDependencies": {
+    "wrangler": "4.176.0",
+    "miniflare": "4.20260730.0"
+  }
+}
