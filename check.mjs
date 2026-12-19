@@ -48,23 +48,40 @@ export async function check({ kind, id, key, team }) {
       return { value: "Đã kết nối", ms: Date.now() - start };
     }
     const headers = { Authorization: "Bearer " + key };
-    if (kind === "vercel" && /^[\w.-]+$/.test(id) && key) {
-      const suffix = team ? "?teamId=" + encodeURIComponent(team) : "";
-      const alias = await (
-        await read("https://api.vercel.com/v4/aliases/" + id + suffix, {
-          headers,
-        })
+    if (kind === "vercel") {
+      const target = id.trim();
+      const scope = (team || "").trim();
+      if (!key.trim()) return reply("Thiếu Vercel Account Token", true);
+      if (scope && !/^[a-zA-Z0-9_-]+$/.test(scope))
+        return reply("Nhập Team ID hoặc team slug", true);
+      const suffix = scope
+        ? "?" + (scope.startsWith("team_") ? "teamId" : "slug") + "=" + scope
+        : "";
+      const project = /^[a-zA-Z0-9_-]+$/.test(target);
+      const host = target
+        .match(
+          /^(?:https?:\/\/)?((?:[a-z0-9-]+\.)+[a-z0-9-]+)(?:[/?#].*)?$/i,
+        )?.[1]
+        ?.toLowerCase();
+      if (
+        !project &&
+        (!host || host === "vercel.com" || host === "www.vercel.com")
+      )
+        return reply(
+          "Nhập URL production hoặc Project ID, không dùng link dashboard",
+          true,
+        );
+      headers.Authorization = "Bearer " + key.trim().replace(/^Bearer\s+/i, "");
+      const path = project
+        ? "/v9/projects/" + target
+        : "/v13/deployments/" + host;
+      const response = await (
+        await read("https://api.vercel.com" + path + suffix, { headers })
       ).json();
-      const deployment = alias.deploymentId || alias.deployment?.id;
-      if (!deployment) throw Error();
-      const data = await (
-        await read(
-          "https://api.vercel.com/v13/deployments/" +
-            encodeURIComponent(deployment) +
-            suffix,
-          { headers },
-        )
-      ).json();
+      const data = project ? response.targets?.production : response;
+      const deployment = data?.id;
+      if (!deployment)
+        return reply("Chưa tìm thấy deployment production", true);
       const sha =
         data.gitSource?.sha ||
         data.meta?.githubCommitSha ||
@@ -96,6 +113,16 @@ export async function check({ kind, id, key, team }) {
     if (typeof window !== "undefined" && e instanceof TypeError)
       return reply("Lỗi mạng hoặc CORS · thử bản cục bộ", true);
     const code = e instanceof Error ? e.message : "";
+    if (kind === "vercel") {
+      if (code === "401")
+        return reply("401 · Kiểm tra token Vercel và hạn dùng", true);
+      if (code === "403")
+        return reply("403 · Kiểm tra quyền token trên team", true);
+      if (code === "404")
+        return reply("404 · Kiểm tra tên miền, dự án và team", true);
+      if (e.name === "TimeoutError")
+        return reply("Vercel quá thời gian phản hồi", true);
+    }
     if (kind === "supabase") {
       if (code === "401")
         return reply("401 · Kiểm tra quyền và khóa dự án", true);

@@ -2,19 +2,39 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { check as probe } from "./check.mjs";
 const check = (kind, id) => probe({ kind, id, key: "test-only" });
-test("production alias determines the commit", async (t) => {
+test("Vercel resolves domains, project production targets and team scope", async (t) => {
   const mock = t.mock.method(globalThis, "fetch", async (url) =>
     Response.json(
-      url.includes("/aliases/")
-        ? { deploymentId: "dpl_123" }
-        : { gitSource: { sha: "abc123" } },
+      url.includes("/projects/")
+        ? {
+            targets: {
+              production: { id: "dpl_prod", meta: { githubCommitSha: "prod" } },
+            },
+          }
+        : { id: "dpl_123", gitSource: { sha: "abc123" } },
     ),
   );
-  assert.equal((await check("vercel", "app.example.com")).value, "abc123");
+  const run = (id, team = "") =>
+    probe({ kind: "vercel", id, team, key: "test-only" });
+  assert.equal(
+    (await run("https://cms.ehphuong.dev/path", "example")).value,
+    "abc123",
+  );
+  assert.equal(
+    mock.mock.calls[0].arguments[0],
+    "https://api.vercel.com/v13/deployments/cms.ehphuong.dev?slug=example",
+  );
+  assert.equal((await run("prj_abc", "team_xyz")).value, "prod");
   assert.equal(
     mock.mock.calls[1].arguments[0],
-    "https://api.vercel.com/v13/deployments/dpl_123",
+    "https://api.vercel.com/v9/projects/prj_abc?teamId=team_xyz",
   );
+  assert.ok((await run("https://vercel.com/example/project")).issue);
+  assert.equal(mock.mock.calls.length, 2);
+  for (const status of [401, 403, 404]) {
+    mock.mock.mockImplementation(async () => new Response(null, { status }));
+    assert.ok((await run("example.com")).value.startsWith(String(status)));
+  }
 });
 test("idle builds and API errors are distinct", async (t) => {
   t.mock.method(globalThis, "fetch", async () =>
