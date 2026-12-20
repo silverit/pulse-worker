@@ -1,5 +1,25 @@
 const reply = (value, issue = false) => ({ value, issue });
-export async function check({ kind, id, key, team }) {
+const line = (text) =>
+  typeof text === "string"
+    ? text
+        .split("\n")
+        .map((part) => part.trim())
+        .find(Boolean)
+        ?.slice(0, 120)
+    : undefined;
+// Retry only what may pass on the next call: timeouts, network loss, 5xx, 429
+// and empty store lookups. Auth, input and 4xx errors return at once.
+export async function check(input, { tries = 3, wait = 2000 } = {}) {
+  for (let attempt = 1; ; attempt++) {
+    const { retry, ...result } = await once(input);
+    if (!result.issue || !retry || attempt >= tries)
+      return result.issue && attempt > 1
+        ? { ...result, attempts: attempt }
+        : result;
+    await new Promise((done) => setTimeout(done, wait * attempt));
+  }
+}
+async function once({ kind, id, key, team }) {
   try {
     if (
       typeof id !== "string" ||
@@ -24,7 +44,11 @@ export async function check({ kind, id, key, team }) {
       const data = await (
         await read("https://itunes.apple.com/lookup?country=vn&id=" + id)
       ).json();
-      if (data.results?.[0]?.version) return reply(data.results[0].version);
+      const app = data.results?.[0];
+      if (app?.version) {
+        const note = line(app.releaseNotes);
+        return { ...reply(app.version), ...(note ? { note } : {}) };
+      }
     }
     if (kind === "android" && /^[a-zA-Z0-9_.]+$/.test(id)) {
       // Public listing, undocumented field. Fail closed if its shape changes.
@@ -87,7 +111,21 @@ export async function check({ kind, id, key, team }) {
         data.meta?.githubCommitSha ||
         data.meta?.gitlabCommitSha ||
         data.meta?.bitbucketCommitSha;
-      return reply(sha || "Deploy " + deployment);
+      const meta = data.meta || {};
+      const note = [
+        line(
+          meta.githubCommitMessage ||
+            meta.gitlabCommitMessage ||
+            meta.bitbucketCommitMessage,
+        ),
+        meta.githubCommitRef || meta.gitlabCommitRef || meta.bitbucketCommitRef,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      return {
+        ...reply(sha || "Deploy " + deployment),
+        ...(note ? { note } : {}),
+      };
     }
     if (kind === "expo" && /^[a-f0-9-]{36}$/i.test(id) && key) {
       const query =
@@ -108,11 +146,33 @@ export async function check({ kind, id, key, team }) {
             .join(", "),
         );
     }
-    return reply("Không đọc được dữ liệu", true);
+    return { ...reply("Không đọc được dữ liệu", true), retry: true };
   } catch (e) {
-    if (typeof window !== "undefined" && e instanceof TypeError)
-      return reply("Lỗi mạng hoặc CORS · thử bản cục bộ", true);
     const code = e instanceof Error ? e.message : "";
+    const timeout = e?.name === "TimeoutError";
+    const network = e instanceof TypeError;
+    const status = /^\d{3}$/.test(code) ? Number(code) : 0;
+    const detail = timeout
+      ? "Hết thời gian chờ 8,5 giây"
+      : network
+        ? "Lỗi mạng"
+        : status
+          ? "HTTP " + status
+          : line(code);
+    const retry =
+      timeout || network || status >= 500 || status === 429 || !status;
+    const reply = (value) => ({
+      value,
+      issue: true,
+      ...(detail ? { detail } : {}),
+      retry,
+    });
+    if (typeof window !== "undefined" && network)
+      return {
+        ...reply("Lỗi mạng hoặc CORS · thử bản cục bộ"),
+        // Android and Expo always fail CORS in the browser: retrying cannot help.
+        retry: kind !== "android" && kind !== "expo",
+      };
     if (kind === "vercel") {
       if (code === "401")
         return reply("401 · Kiểm tra token Vercel và hạn dùng", true);

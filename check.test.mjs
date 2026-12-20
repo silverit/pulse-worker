@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { check as probe } from "./check.mjs";
-const check = (kind, id) => probe({ kind, id, key: "test-only" });
+const check = (kind, id) => probe({ kind, id, key: "test-only" }, { wait: 0 });
 test("Vercel resolves domains, project production targets and team scope", async (t) => {
   const mock = t.mock.method(globalThis, "fetch", async (url) =>
     Response.json(
@@ -15,7 +15,7 @@ test("Vercel resolves domains, project production targets and team scope", async
     ),
   );
   const run = (id, team = "") =>
-    probe({ kind: "vercel", id, team, key: "test-only" });
+    probe({ kind: "vercel", id, team, key: "test-only" }, { wait: 0 });
   assert.equal(
     (await run("https://cms.ehphuong.dev/path", "example")).value,
     "abc123",
@@ -114,4 +114,133 @@ test("route changes, fallback, muted sources and disabled event types", () => {
       undefined,
     );
   }
+});
+
+const lookup = (version) =>
+  Response.json({ resultCount: 1, results: [{ version }] });
+test("transient failures are retried before reporting an issue", async (t) => {
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () =>
+    ++calls === 1 ? new Response(null, { status: 503 }) : lookup("1.2.3"),
+  );
+  assert.deepEqual(await check("ios", "123"), { value: "1.2.3", issue: false });
+  assert.equal(calls, 2);
+  calls = 0;
+  globalThis.fetch.mock.mockImplementation(async () => {
+    calls++;
+    return Response.json({ resultCount: 0, results: [] });
+  });
+  const empty = await check("ios", "123");
+  assert.equal(empty.issue, true);
+  assert.equal(empty.attempts, 3);
+  assert.equal(calls, 3);
+  calls = 0;
+  globalThis.fetch.mock.mockImplementation(async () => {
+    calls++;
+    return new Response(null, { status: 503 });
+  });
+  const down = await check("ios", "123");
+  assert.equal(down.detail, "HTTP 503");
+  assert.equal(calls, 3);
+});
+test("auth and input errors are not retried", async (t) => {
+  const mock = t.mock.method(
+    globalThis,
+    "fetch",
+    async () => new Response(null, { status: 401 }),
+  );
+  const result = await check("supabase", "a".repeat(20));
+  assert.equal(result.issue, true);
+  assert.equal(mock.mock.calls.length, 1);
+  assert.equal(result.attempts, undefined);
+});
+test("Vercel keeps the commit message and branch as a note", async (t) => {
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({
+      id: "dpl_1",
+      meta: {
+        githubCommitSha: "a".repeat(40),
+        githubCommitMessage: "Sửa lỗi đăng nhập\n\nchi tiết",
+        githubCommitRef: "master",
+      },
+    }),
+  );
+  const result = await probe(
+    { kind: "vercel", id: "ehphuong.dev", key: "test-only" },
+    { wait: 0 },
+  );
+  assert.equal(result.value, "a".repeat(40));
+  assert.equal(result.note, "Sửa lỗi đăng nhập · master");
+});
+import { settle } from "./discord.mjs";
+test("a failure alerts only after two consecutive failed checks", () => {
+  const types = ["failure", "recovery", "change"];
+  const item = { name: "Aware", kind: "ios", id: "123", alerts: true };
+  const routes = { default: "hook" };
+  const run = (sequence) => {
+    let previous = null;
+    return sequence.map(([value, issue], i) => {
+      const next = settle(previous, { value, issue, time: i * 1000 });
+      const alert = notification(item, previous, next, types, routes);
+      previous = next;
+      return alert?.category ?? null;
+    });
+  };
+  assert.deepEqual(
+    run([
+      ["1.0", false],
+      ["Mất kết nối", true],
+      ["Mất kết nối", true],
+      ["Mất kết nối", true],
+      ["1.0", false],
+    ]),
+    [null, null, "failure", null, "recovery"],
+  );
+  assert.deepEqual(
+    run([
+      ["1.0", false],
+      ["Mất kết nối", true],
+      ["1.0", false],
+    ]),
+    [null, null, null],
+  );
+  assert.deepEqual(
+    run([
+      ["1.0", false],
+      ["Mất kết nối", true],
+      ["1.1", false],
+    ]),
+    [null, null, "change"],
+  );
+});
+test("failure embeds name the error, last good version and attempts", () => {
+  const good = { value: "2.4.0", note: "Sửa đồng bộ", time: 1_700_000_000_000 };
+  const first = settle(good, {
+    value: "Không thể xác minh",
+    issue: true,
+    detail: "HTTP 503",
+    attempts: 3,
+    time: good.time + 300_000,
+  });
+  const second = settle(first, { ...first, time: first.time + 300_000 });
+  const alert = notification(
+    { name: "Aware", kind: "ios", id: "123", alerts: true },
+    first,
+    second,
+    ["failure"],
+    { incidents: "hook" },
+  );
+  const fields = Object.fromEntries(
+    alert.embed.fields.map((f) => [f.name, f.value]),
+  );
+  assert.equal(alert.target, "incidents");
+  assert.match(alert.embed.title, /App Store/);
+  assert.match(fields["Lỗi"], /Không thể xác minh/);
+  assert.match(fields["Lỗi"], /HTTP 503/);
+  assert.match(fields["Phiên bản cuối"], /2\.4\.0/);
+  assert.match(fields["Phiên bản cuối"], /Sửa đồng bộ/);
+  assert.match(fields["Phiên bản cuối"], /<t:1700000000:R>/);
+  assert.equal(fields["Định danh"], "123");
+  assert.match(fields["Xác minh"], /2 lượt kiểm tra liên tiếp/);
+  assert.match(fields["Xác minh"], /3 lần thử/);
 });
