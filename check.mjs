@@ -41,9 +41,17 @@ async function once({ kind, id, key, team }) {
       return res;
     };
     if (kind === "ios" && /^\d+$/.test(id)) {
-      const data = await (
-        await read("https://itunes.apple.com/lookup?country=vn&id=" + id)
-      ).json();
+      const data =
+        await // Apple's CDN serves a cached lookup for hours after a release;
+        // a unique query string always reaches a fresh copy.
+        (
+          await read(
+            "https://itunes.apple.com/lookup?country=vn&id=" +
+              id +
+              "&t=" +
+              Date.now(),
+          )
+        ).json();
       const app = data.results?.[0];
       if (app?.version) {
         const note = line(app.releaseNotes);

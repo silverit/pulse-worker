@@ -244,3 +244,13 @@ test("failure embeds name the error, last good version and attempts", () => {
   assert.match(fields["Xác minh"], /2 lượt kiểm tra liên tiếp/);
   assert.match(fields["Xác minh"], /3 lần thử/);
 });
+test("App Store lookups skip Apple's CDN cache", async (t) => {
+  const mock = t.mock.method(globalThis, "fetch", async () => lookup("2.9.0"));
+  await check("ios", "6756845650");
+  await new Promise((done) => setTimeout(done, 2));
+  await check("ios", "6756845650");
+  const [first, second] = mock.mock.calls.map((c) => new URL(c.arguments[0]));
+  assert.equal(first.searchParams.get("id"), "6756845650");
+  assert.ok(first.searchParams.get("t"));
+  assert.notEqual(first.searchParams.get("t"), second.searchParams.get("t"));
+});
