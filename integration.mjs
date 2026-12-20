@@ -27,7 +27,7 @@ const mf = new Miniflare({
     assert.equal(new URL(req.url).pathname, "/auth/v1/settings");
     assert.equal(req.headers.get("apikey"), "test-only");
     calls++;
-    return new Response("", { status: calls === 2 ? 401 : 200 });
+    return new Response("", { status: calls === 2 || calls === 3 ? 401 : 200 });
   },
 });
 const post = (action, body = {}, headers = auth) =>
@@ -117,7 +117,7 @@ try {
   await until(() => checked, 5000);
   assert.equal(messages.length, 0);
   ws.close(1000);
-  await until(() => messages.length === 2, 45000);
+  await until(() => messages.length === 2, 75000);
   const s = await (await post("read")).json();
   assert.equal(s.events.length, 3);
   assert.equal(s.items[0].result.issue, undefined);
@@ -125,6 +125,7 @@ try {
   assert.ok(!JSON.stringify(s).includes("discord.com"));
   assert.deepEqual(destinations, [routes.incidents, routes.uptime]);
   assert.match(JSON.stringify(messages[0].embeds), /Kiểm tra quyền/);
+  assert.match(JSON.stringify(messages[0].embeds), /2 lượt kiểm tra liên tiếp/);
   assert.match(JSON.stringify(messages[1].embeds), /Đã kết nối/);
   await post("disconnect");
   assert.deepEqual((await (await post("read")).json()).routes, {

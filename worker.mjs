@@ -1,9 +1,12 @@
 import { DurableObject } from "cloudflare:workers";
 import { check } from "./check.mjs";
 import {
+  baseline,
   channels,
   notification,
   notify,
+  settle,
+  shouldNotify,
   testEmbed,
   validWebhook,
 } from "./discord.mjs";
@@ -323,28 +326,24 @@ export class Monitor extends DurableObject {
     for (const [uid, revision, data] of results) {
       const item = s.items.find((i) => i.uid === uid);
       if (!item || item.revision !== revision) continue;
+      // settle() carries the failure streak: one failed check shows in the
+      // samples, but reaches events and Discord only if the next one fails too.
       const old = item.result,
-        next = { ...data, time: Date.now() };
+        next = settle(old, { ...data, time: Date.now() });
       item.result = next;
       item.due = next.time + services[item.kind][1] * 1000;
       item.samples = [...item.samples, !next.issue].slice(-24);
-      if (old && old.value === next.value && !!old.issue === !!next.issue)
-        continue;
+      if (!(!old && !next.issue) && !shouldNotify(old, next, true)) continue;
+      const before = next.issue ? next.good : baseline(old);
       const title = item.name + " · " + services[item.kind][0];
-      const detail = (old ? label(old) + " → " : "") + label(next);
+      const detail = (before ? label(before) + " → " : "") + label(next);
       s.events = [{ title, detail, time: next.time }, ...s.events].slice(0, 80);
-      const category = next.issue
-        ? "failure"
-        : old?.issue
-          ? "recovery"
-          : "change";
       const alert = notification(item, old, next, s.types, hooks(s));
       if (alert) {
         s.outbox.push({
           uid,
           id: crypto.randomUUID(),
           ...alert,
-          category,
           due: 0,
           tries: 0,
         });

@@ -24,23 +24,67 @@ export function validWebhook(url) {
     )
   );
 }
+// A failure is alerted on its second consecutive check, so one dropped
+// request to a store or API never reaches Discord.
+export const confirmAfter = 2;
+// Results stored before `fails` existed count as already confirmed.
+const confirmed = (result) =>
+  !!result?.issue && (result.fails ?? confirmAfter) >= confirmAfter;
+// Carries the failure streak and the last good result onto a new result.
+export function settle(previous, next) {
+  if (!next.issue) {
+    const { fails, good, ...rest } = next;
+    return rest;
+  }
+  const streak = previous?.issue ? (previous.fails ?? confirmAfter) : 0;
+  const good = previous?.issue
+    ? previous.good
+    : previous && {
+        value: previous.value,
+        time: previous.time,
+        ...(previous.note ? { note: previous.note } : {}),
+      };
+  return { ...next, fails: streak + 1, ...(good ? { good } : {}) };
+}
+// Compare a recovery that was never alerted with the last good result.
+export const baseline = (previous) =>
+  previous?.issue && !confirmed(previous) ? previous.good : previous;
 export function shouldNotify(previous, next, enabled) {
   if (!enabled) return false;
-  if (!previous) return !!next.issue;
-  if (previous.issue && next.issue) return false;
-  return !!previous.issue !== !!next.issue || previous.value !== next.value;
+  if (next.issue)
+    return next.fails === undefined
+      ? !previous?.issue
+      : next.fails === confirmAfter;
+  if (confirmed(previous)) return true;
+  const before = baseline(previous);
+  return !!before && before.value !== next.value;
 }
+const labels = {
+  ios: "Phiên bản cuối",
+  android: "Phiên bản cuối",
+  vercel: "Commit cuối",
+  expo: "Build cuối ghi nhận",
+  supabase: "Kết nối tốt cuối",
+};
+const show = (kind, result) => {
+  const value =
+    kind === "vercel" && /^[0-9a-f]{40}$/i.test(result.value)
+      ? result.value.slice(0, 7)
+      : result.value || "Không có build đang chạy";
+  return result.note ? value + " — " + result.note : value;
+};
+const when = (time) => "<t:" + Math.floor(time / 1000) + ":R>";
 export function notification(item, previous, next, types, hooks) {
   if (!shouldNotify(previous, next, item.alerts !== false)) return;
   const category = next.issue
     ? "failure"
-    : previous?.issue
+    : confirmed(previous)
       ? "recovery"
       : "change";
   if (!types.includes(category)) return;
   const route = next.issue
     ? "incidents"
-    : previous?.issue
+    : category === "recovery"
       ? "uptime"
       : item.kind === "expo"
         ? "builds"
@@ -68,22 +112,64 @@ export function notification(item, previous, next, types, hooks) {
   };
   const [provider, url] = sources[item.kind];
   const [icon, name, description, color] = channels[route];
-  const label = (r) => r.value || "Không có build đang chạy";
+  const head = [
+    { name: "Sản phẩm", value: item.name.slice(0, 100), inline: true },
+    { name: "Dịch vụ", value: provider, inline: true },
+    { name: "Định danh", value: String(item.id).slice(0, 200), inline: true },
+  ];
+  const field = (name, value) => ({ name, value: value.slice(0, 1000) });
+  let title = icon + " " + description,
+    fields;
+  if (category === "failure") {
+    title = icon + " " + provider + " lỗi · " + item.name.slice(0, 80);
+    const error =
+      next.detail && !next.value.includes(next.detail)
+        ? next.value + "\n`" + next.detail + "`"
+        : next.value;
+    const checks = [
+      (next.fails ?? confirmAfter) + " lượt kiểm tra liên tiếp",
+      ...(next.attempts ? [next.attempts + " lần thử mỗi lượt"] : []),
+    ].join(" · ");
+    fields = [
+      ...head,
+      field("Lỗi", error),
+      ...(next.good
+        ? [
+            field(
+              labels[item.kind],
+              show(item.kind, next.good) + "\n" + when(next.good.time),
+            ),
+          ]
+        : []),
+      field("Xác minh", checks),
+    ];
+  } else {
+    const before = category === "recovery" ? previous : baseline(previous);
+    fields = [
+      ...head,
+      ...(category === "recovery"
+        ? [
+            field(
+              "Lỗi đã hết",
+              previous.value +
+                (previous.time ? " · " + when(previous.time) : ""),
+            ),
+          ]
+        : before
+          ? [field("Trước đó", show(item.kind, before))]
+          : []),
+      field("Hiện tại", show(item.kind, next)),
+    ];
+  }
   return {
     target,
+    category,
     embed: {
-      title: icon + " " + description,
+      title,
       url,
       color,
       timestamp: new Date(next.time).toISOString(),
-      fields: [
-        { name: "Sản phẩm", value: item.name.slice(0, 100), inline: true },
-        { name: "Dịch vụ", value: provider, inline: true },
-        ...(previous
-          ? [{ name: "Trước đó", value: label(previous).slice(0, 1000) }]
-          : []),
-        { name: "Hiện tại", value: label(next).slice(0, 1000) },
-      ],
+      fields,
       footer: { text: "Pulse · " + name },
     },
   };
