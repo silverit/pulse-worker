@@ -132,16 +132,16 @@ test("transient failures are retried before reporting an issue", async (t) => {
   });
   const empty = await check("ios", "123");
   assert.equal(empty.issue, true);
-  assert.equal(empty.attempts, 3);
-  assert.equal(calls, 3);
+  assert.equal(empty.attempts, 5);
+  assert.equal(calls, 5);
   calls = 0;
   globalThis.fetch.mock.mockImplementation(async () => {
     calls++;
     return new Response(null, { status: 503 });
   });
   const down = await check("ios", "123");
-  assert.equal(down.detail, "HTTP 503");
-  assert.equal(calls, 3);
+  assert.match(down.detail, /Lookup: HTTP 503.*App Store VN: HTTP 503/);
+  assert.equal(calls, 5);
 });
 test("auth and input errors are not retried", async (t) => {
   const mock = t.mock.method(
@@ -253,4 +253,74 @@ test("App Store lookups skip Apple's CDN cache", async (t) => {
   assert.equal(first.searchParams.get("id"), "6756845650");
   assert.ok(first.searchParams.get("t"));
   assert.notEqual(first.searchParams.get("t"), second.searchParams.get("t"));
+});
+
+test("Apple fallback verifies cached data and rejects stale versions", async (t) => {
+  let version = "2.10.0";
+  t.mock.method(globalThis, "fetch", async (url) =>
+    url.includes("&t=")
+      ? new Response(null, { status: 403 })
+      : url.includes("itunes")
+        ? lookup("2.8.0")
+        : new Response(
+            JSON.stringify({ primarySubtitle: "Version " + version }),
+          ),
+  );
+  const input = { kind: "ios", id: "123", key: "", result: { value: "2.9.0" } };
+  const fresh = await probe(input);
+  assert.equal(fresh.value, "2.10.0");
+  assert.match(fresh.detail, /HTTP 403/);
+  version = "2.7.0";
+  const stale = await probe(input);
+  assert.equal(stale.issue, true);
+  assert.match(stale.value, /HTTP 403/);
+  let old = input.result;
+  for (let i = 1; i <= 4; i++) {
+    const next = settle(old, { ...stale, threshold: 3 });
+    assert.equal(shouldNotify(old, next, true), i === 3);
+    assert.equal(next.good.value, "2.9.0");
+    old = next;
+  }
+});
+
+test("Apple blocks delay only Lookup by 2,3,4,5 intervals, then reset", async (t) => {
+  let now = 1000,
+    calls = 0,
+    pages = 0,
+    blocked = true;
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url.includes("itunes")) {
+      calls++;
+      return blocked
+        ? new Response(null, { status: calls === 2 ? 429 : 403 })
+        : lookup("3.0.0");
+    }
+    pages++;
+    return new Response('{"primarySubtitle":"Version 2.9.0"}');
+  });
+  const item = { kind: "ios", id: "123", key: "", interval: 600 };
+  for (let n = 1; n <= 4; n++) {
+    const r = await probe(item);
+    assert.equal(r.value, "2.9.0");
+    assert.equal(r.lookup.until, now + (n + 1) * 600000);
+    item.lookup = r.lookup;
+    for (let j = 0; j < n; j++) {
+      now += 600000;
+      const skip = await probe(item);
+      assert.deepEqual(skip.lookup, r.lookup);
+      assert.equal(skip.value, "2.9.0");
+    }
+    assert.equal(calls, n);
+    now += 600000;
+  }
+  assert.equal(pages, 14);
+  blocked = false;
+  const recovered = await probe(item);
+  assert.equal(recovered.lookup, undefined);
+  assert.equal(recovered.value, "3.0.0");
+  item.lookup = recovered.lookup;
+  item.interval = 120;
+  blocked = true;
+  assert.equal((await probe(item)).lookup.until, now + 240000);
 });

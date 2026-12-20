@@ -12,14 +12,15 @@ import {
 } from "./discord.mjs";
 
 const services = {
-  ios: ["App Store", 300],
-  android: ["Google Play", 300],
-  supabase: ["Supabase", 15],
-  vercel: ["Vercel", 30],
-  expo: ["Expo", 15],
+  ios: ["App Store", 600],
+  android: ["Google Play", 600],
+  supabase: ["Supabase", 30],
+  vercel: ["Vercel", 60],
+  expo: ["Expo", 60],
 };
 const empty = () => ({
   items: [],
+  groups: [],
   events: [],
   paused: false,
   types: ["failure", "recovery", "change"],
@@ -38,6 +39,7 @@ const fail = (status = 400) => reply({ error: true }, status);
 const label = (r) => r.value || "Không có build đang chạy";
 const hooks = (s) => ({ ...s.routes, default: s.webhook });
 const snapshot = (s) => ({
+  groups: s.groups,
   items: s.items.map(({ key, ...item }) => item),
   events: s.events,
   paused: s.paused,
@@ -107,7 +109,13 @@ export class Monitor extends DurableObject {
   }
   read() {
     const row = this.sql.exec("SELECT body FROM state WHERE id=1").toArray()[0];
-    return row ? JSON.parse(row.body) : empty();
+    const state = row ? JSON.parse(row.body) : empty();
+    state.groups ??= [];
+    for (const item of state.items) {
+      item.interval ??= services[item.kind][1];
+      item.group ??= "";
+    }
+    return state;
   }
   save(s) {
     this.sql.exec(
@@ -161,6 +169,54 @@ export class Monitor extends DurableObject {
     const s = this.read();
     const item = s.items.find((i) => i.uid === cmd.uid);
     switch (cmd.action) {
+      case "group": {
+        const name = typeof cmd.name === "string" ? cmd.name.trim() : "";
+        if (
+          !name ||
+          name.length > 45 ||
+          s.groups.some(
+            (g) =>
+              g.id !== cmd.id && g.name.toLowerCase() === name.toLowerCase(),
+          )
+        )
+          return fail();
+        if (cmd.id === undefined) {
+          if (s.groups.length >= 30) return fail();
+          s.groups.push({ id: crypto.randomUUID(), name });
+        } else {
+          const group = s.groups.find((g) => g.id === cmd.id);
+          if (!group) return fail();
+          group.name = name;
+        }
+        break;
+      }
+      case "ungroup": {
+        if (!s.groups.some((g) => g.id === cmd.id)) return fail();
+        s.groups = s.groups.filter((g) => g.id !== cmd.id);
+        for (const i of s.items) if (i.group === cmd.id) i.group = "";
+        break;
+      }
+      case "reorder": {
+        if (cmd.group !== undefined) {
+          if (
+            !item ||
+            (cmd.group !== "" && !s.groups.some((g) => g.id === cmd.group))
+          )
+            return fail();
+          item.group = cmd.group;
+        }
+        const ids = cmd.ids;
+        const byId = new Map(s.items.map((i) => [i.uid, i]));
+        if (
+          !Array.isArray(ids) ||
+          ids.length !== byId.size ||
+          new Set(ids).size !== ids.length ||
+          ids.some((id) => !byId.has(id))
+        )
+          return fail();
+        s.items = ids.map((id) => byId.get(id));
+        break;
+      }
       case "read":
         return reply(snapshot(s));
       case "ticket": {
@@ -175,6 +231,16 @@ export class Monitor extends DurableObject {
         const { kind, name, id, key = "", team = "" } = cmd.source || {};
         const prior = cmd.action === "edit" ? item : null;
         if (cmd.action === "edit" && (!prior || prior.kind !== kind))
+          return fail();
+        const interval =
+          cmd.source?.interval ?? prior?.interval ?? services[kind]?.[1];
+        const group = cmd.source?.group ?? prior?.group ?? "";
+        if (
+          !Number.isSafeInteger(interval) ||
+          interval < 15 ||
+          interval > 86400 ||
+          (group !== "" && !s.groups.some((g) => g.id === group))
+        )
           return fail();
         const changed =
           prior && (prior.id !== id || (prior.team || "") !== team);
@@ -199,10 +265,14 @@ export class Monitor extends DurableObject {
           if (changed) {
             delete prior.result;
             prior.samples = [];
+            delete prior.errors;
+            delete prior.lookup;
             s.outbox = s.outbox.filter((e) => e.uid !== prior.uid);
           }
           Object.assign(prior, {
             name,
+            group,
+            interval,
             id,
             key: credential || "",
             team,
@@ -214,6 +284,8 @@ export class Monitor extends DurableObject {
         s.items.push({
           uid: crypto.randomUUID(),
           kind,
+          group,
+          interval,
           name,
           id,
           key,
@@ -326,12 +398,29 @@ export class Monitor extends DurableObject {
     for (const [uid, revision, data] of results) {
       const item = s.items.find((i) => i.uid === uid);
       if (!item || item.revision !== revision) continue;
-      // settle() carries the failure streak: one failed check shows in the
-      // samples, but reaches events and Discord only if the next one fails too.
-      const old = item.result,
-        next = settle(old, { ...data, time: Date.now() });
+      const old = item.result;
+      if (item.kind === "ios") {
+        if (data.lookup) item.lookup = data.lookup;
+        else delete item.lookup;
+        delete data.lookup;
+      }
+      if (item.kind === "ios" && data.issue) data.threshold = 3;
+      const next = settle(old, { ...data, time: Date.now() });
+      if (next.issue || next.fallback) {
+        const entry = {
+          time: next.time,
+          value: next.value,
+          detail: next.detail,
+          attempts: next.attempts ?? 1,
+          fails: next.fails ?? 0,
+          fallback: next.fallback,
+          threshold: next.threshold ?? 2,
+          lookupAt: item.lookup?.until,
+        };
+        item.errors = [entry, ...(item.errors ?? [])].slice(0, 12);
+      }
       item.result = next;
-      item.due = next.time + services[item.kind][1] * 1000;
+      item.due = next.time + item.interval * 1000;
       item.samples = [...item.samples, !next.issue].slice(-24);
       if (!(!old && !next.issue) && !shouldNotify(old, next, true)) continue;
       const before = next.issue ? next.good : baseline(old);

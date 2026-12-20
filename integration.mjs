@@ -117,7 +117,12 @@ try {
   await until(() => checked, 5000);
   assert.equal(messages.length, 0);
   ws.close(1000);
-  await until(() => messages.length === 2, 75000);
+  for (let i = 2; i <= 4; i++) {
+    await post("refresh");
+    await until(() => calls >= i, 5000);
+    await wait(250);
+  }
+  await until(() => messages.length === 2, 5000);
   const s = await (await post("read")).json();
   assert.equal(s.events.length, 3);
   assert.equal(s.items[0].result.issue, undefined);
@@ -134,6 +139,42 @@ try {
   await post("pause", { paused: true });
   assert.equal((await post("refresh")).status, 400);
   const uid = s.items[0].uid;
+  assert.equal(s.items[0].errors.length, 2);
+  assert.equal(s.items[0].errors[0].detail, "HTTP 401");
+  const added = await (
+    await post("add", { source: { kind: "ios", id: "123", name: "Store" } })
+  ).json();
+  const other = added.items[1].uid;
+  assert.equal(added.items[1].interval, 600);
+  assert.equal(added.items[0].interval, 30);
+  assert.deepEqual(added.groups, []);
+  const group = (await (await post("group", { name: "Stores" })).json())
+    .groups[0].id;
+  const move = (group) =>
+    post("reorder", { ids: [other, uid], uid: other, group });
+  assert.equal((await move("bad")).status, 400);
+  assert.equal((await (await move(group)).json()).items[0].group, group);
+  const renamed = await (
+    await post("group", { id: group, name: "Aware" })
+  ).json();
+  assert.equal(renamed.items[0].name, "Store");
+  assert.equal(renamed.groups[0].name, "Aware");
+  const update = (interval) =>
+    post("edit", {
+      uid: other,
+      source: { kind: "ios", id: "123", name: "Store", interval },
+    });
+  assert.equal((await update(-1)).status, 400);
+  assert.equal((await (await update(120)).json()).items[0].interval, 120);
+  const ungrouped = await (await post("ungroup", { id: group })).json();
+  assert.equal(ungrouped.items[0].group, "");
+  assert.equal(ungrouped.items.length, 2);
+  for (const ids of [[uid], [uid, uid], [uid, "invalid"]])
+    assert.equal((await post("reorder", { ids })).status, 400);
+  const sorted = await (await post("reorder", { ids: [other, uid] })).json();
+  assert.equal(sorted.items[0].uid, other);
+  assert.equal(sorted.items[1].errors.length, 2);
+  await post("remove", { uid: other });
   const edit = (id, key = "") =>
     post("edit", {
       uid,

@@ -10,12 +10,56 @@ const line = (text) =>
 // Retry only what may pass on the next call: timeouts, network loss, 5xx, 429
 // and empty store lookups. Auth, input and 4xx errors return at once.
 export async function check(input, { tries = 3, wait = 2000 } = {}) {
+  const apple =
+    input.kind === "ios" &&
+    typeof input.id === "string" &&
+    /^\d{1,160}$/.test(input.id) &&
+    typeof input.key === "string" &&
+    input.key.length <= 3000;
+  const previous = input.result?.issue ? input.result.good : input.result;
+  // Both lookup variants share the same endpoint. A manual refresh must
+  // respect its cooldown too, while the public listing stays on schedule.
+  if (apple && input.lookup?.until > Date.now()) {
+    const fallback = await appleFallback(
+      input.id,
+      previous,
+      { issue: true, detail: "Tạm hoãn", attempts: 0 },
+      true,
+    );
+    return { ...fallback, lookup: input.lookup };
+  }
   for (let attempt = 1; ; attempt++) {
     const { retry, ...result } = await once(input);
-    if (!result.issue || !retry || attempt >= tries)
-      return result.issue && attempt > 1
-        ? { ...result, attempts: attempt }
-        : result;
+    const blocked = apple && /^HTTP (401|403|429)$/.test(result.detail);
+    if (!result.issue || !retry || blocked || attempt >= tries) {
+      const final =
+        result.issue && attempt > 1 ? { ...result, attempts: attempt } : result;
+      if (
+        !apple ||
+        (!final.issue &&
+          validVersion(final.value) &&
+          !older(final.value, previous))
+      )
+        return final;
+      const fallback = await appleFallback(input.id, previous, final, blocked);
+      if (
+        blocked ||
+        /Lookup cache: HTTP (401|403|429)\b/.test(fallback.detail)
+      ) {
+        const blocks = (input.lookup?.blocks ?? 0) + 1;
+        fallback.lookup = {
+          blocks,
+          until: Date.now() + (blocks + 1) * (input.interval ?? 600) * 1000,
+        };
+      } else if (input.lookup && final.issue) {
+        // A transport failure doesn't prove that access has recovered.
+        fallback.lookup = {
+          ...input.lookup,
+          until: Date.now() + (input.interval ?? 600) * 1000,
+        };
+      }
+      return fallback;
+    }
     await new Promise((done) => setTimeout(done, wait * attempt));
   }
 }
@@ -166,7 +210,7 @@ async function once({ kind, id, key, team }) {
         ? "Lỗi mạng"
         : status
           ? "HTTP " + status
-          : line(code);
+          : "Phản hồi không hợp lệ";
     const retry =
       timeout || network || status >= 500 || status === 429 || !status;
     const reply = (value) => ({
@@ -212,4 +256,73 @@ async function once({ kind, id, key, team }) {
       true,
     );
   }
+}
+
+const validVersion = (v) =>
+  typeof v === "string" && /^\d{1,10}(?:\.\d{1,10}){0,3}$/.test(v);
+function older(version, previous) {
+  if (!validVersion(previous?.value)) return false;
+  const a = version.split(".").map(Number),
+    b = previous.value.split(".").map(Number);
+  for (let i = 0; i < 4; i++) {
+    const delta = (a[i] || 0) - (b[i] || 0);
+    if (delta) return delta < 0;
+  }
+  return false;
+}
+
+// Only retain fixed labels, HTTP codes and validated versions in diagnostics.
+async function appleFallback(id, previous, primary, skipLookup) {
+  const notes = [
+    "Lookup: " +
+      (primary.issue
+        ? primary.detail || "Không có dữ liệu"
+        : validVersion(primary.value)
+          ? "Bản cũ " + primary.value
+          : "Sai định dạng"),
+  ];
+  let best;
+  const signal = AbortSignal.timeout(9000);
+  for (const source of skipLookup
+    ? ["App Store VN"]
+    : ["Lookup cache", "App Store VN"]) {
+    try {
+      const web = source === "App Store VN";
+      const response = await fetch(
+        web
+          ? "https://apps.apple.com/vn/app/id" + id
+          : "https://itunes.apple.com/lookup?country=vn&id=" + id,
+        { signal, credentials: "omit", redirect: web ? "follow" : "manual" },
+      );
+      if (!response.ok) {
+        notes.push(source + ": HTTP " + response.status);
+        await response.body?.cancel();
+        continue;
+      }
+      const version = web
+        ? (await response.text()).match(
+            /"primarySubtitle"\s*:\s*"(?:Version |Phiên bản )(\d+(?:\.\d+){0,3})"/i,
+          )?.[1]
+        : (await response.json()).results?.[0]?.version;
+      if (!validVersion(version)) {
+        notes.push(source + ": Không có phiên bản");
+        continue;
+      }
+      const stale = older(version, previous) || older(version, best);
+      notes.push(source + ": " + version + (stale ? " (cũ)" : ""));
+      if (!stale) best = { ...reply(version), fallback: source };
+    } catch {
+      notes.push(
+        source +
+          (signal.aborted ? ": Hết thời gian" : ": Không đọc được phản hồi"),
+      );
+    }
+  }
+  const status = primary.detail?.match(/^HTTP \d{3}$/)?.[0];
+  return {
+    ...(best ??
+      reply("App Store · " + (status || "Chưa xác minh được phiên bản"), true)),
+    attempts: (primary.attempts ?? 1) + (skipLookup ? 1 : 2),
+    detail: notes.join(" · "),
+  };
 }

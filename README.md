@@ -22,7 +22,7 @@ Rotate the secret in Cloudflare if compromised. To stop monitoring, pause the Wo
 
 ## How monitoring works
 
-Durable Object alarms schedule up to 30 sources. Target intervals are 15 seconds for Supabase and Expo, 30 seconds for Vercel and 5 minutes for stores. Network latency, retries and provider quotas affect timing. Google Play checks depend on the public listing format. A missing build only means it is no longer running. Check EAS for the final outcome.
+Durable Object alarms schedule up to 30 sources. Default intervals are 30 seconds for Supabase, 1 minute for Expo and Vercel, and 10 minutes for stores. Each source accepts 15–86400 seconds. When Apple Lookup returns 401, 403 or 429, that source waits 2, 3, 4 and then progressively more intervals between Lookup attempts. A successful lookup resets the delay. The public listing stays on the normal schedule. App Store failures require three consecutive failed cycles before alerting. Groups and source order are shared across clients. Removing a group keeps its sources. Network latency, retries and provider quotas affect timing. Google Play checks depend on the public listing format. A missing build only means it is no longer running. Check EAS for the final outcome.
 
 Optional signed webhooks trigger an extra check of the corresponding sources. Configure the provider endpoint and matching Worker secret.
 

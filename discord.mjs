@@ -29,14 +29,17 @@ export function validWebhook(url) {
 export const confirmAfter = 2;
 // Results stored before `fails` existed count as already confirmed.
 const confirmed = (result) =>
-  !!result?.issue && (result.fails ?? confirmAfter) >= confirmAfter;
+  !!result?.issue &&
+  (result.fails ?? confirmAfter) >= (result.threshold ?? confirmAfter);
 // Carries the failure streak and the last good result onto a new result.
 export function settle(previous, next) {
   if (!next.issue) {
     const { fails, good, ...rest } = next;
     return rest;
   }
-  const streak = previous?.issue ? (previous.fails ?? confirmAfter) : 0;
+  const streak = previous?.issue
+    ? (previous.fails ?? next.threshold ?? confirmAfter)
+    : 0;
   const good = previous?.issue
     ? previous.good
     : previous && {
@@ -54,7 +57,7 @@ export function shouldNotify(previous, next, enabled) {
   if (next.issue)
     return next.fails === undefined
       ? !previous?.issue
-      : next.fails === confirmAfter;
+      : next.fails === (next.threshold ?? confirmAfter);
   if (confirmed(previous)) return true;
   const before = baseline(previous);
   return !!before && before.value !== next.value;
