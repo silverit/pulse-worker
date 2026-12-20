@@ -8,6 +8,7 @@ const token = crypto.randomUUID(),
   secret = crypto.randomUUID();
 const auth = { Authorization: "Bearer " + token };
 const destinations = [];
+let storeCalls = 0;
 let calls = 0,
   messages = [];
 const mf = new Miniflare({
@@ -23,6 +24,19 @@ const mf = new Miniflare({
       destinations.push(req.url.split("?")[0]);
       messages.push(await req.json());
       return new Response(null, { status: 204 });
+    }
+    if (new URL(req.url).hostname === "itunes.apple.com") {
+      if (storeCalls === 0) {
+        storeCalls++;
+        return Response.json({ results: [{ version: "2.8.0" }] });
+      }
+      return new Response(null, { status: 403 });
+    }
+    if (new URL(req.url).hostname === "apps.apple.com") {
+      storeCalls++;
+      return storeCalls <= 4
+        ? new Response(null, { status: 403 })
+        : new Response('{"primarySubtitle":"Version 2.9.0"}');
     }
     assert.equal(new URL(req.url).pathname, "/auth/v1/settings");
     assert.equal(req.headers.get("apikey"), "test-only");
@@ -190,6 +204,29 @@ try {
   assert.ok(!JSON.stringify(changed).includes("replacement"));
   await post("reset");
   assert.equal((await (await post("read")).json()).items.length, 0);
+  destinations.length = 0;
+  messages = [];
+  await post("discord", { types, routes });
+  await post("add", {
+    source: { name: "Aware", kind: "ios", id: "6756845650" },
+  });
+  for (let i = 1; i <= 6; i++) {
+    if (i > 1) await post("refresh");
+    await until(() => storeCalls >= i, 5000);
+    await wait(250);
+  }
+  await until(() => messages.length >= 3, 5000);
+  assert.deepEqual(destinations, [
+    routes.incidents,
+    routes.uptime,
+    routes.releases,
+  ]);
+  assert.match(JSON.stringify(messages[2]), /2\.8\.0/);
+  assert.match(JSON.stringify(messages[2]), /2\.9\.0/);
+  const log = (await (await post("read")).json()).events;
+  assert.equal(log[0].detail, "2.8.0 → 2.9.0");
+  assert.equal(log.length, 4);
+  await post("reset");
   console.log(
     "PASS · Worker authentication, webhook, WebSocket, alarms without dashboard, failure and recovery, reset",
   );

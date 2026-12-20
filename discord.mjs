@@ -62,6 +62,20 @@ export function shouldNotify(previous, next, enabled) {
   const before = baseline(previous);
   return !!before && before.value !== next.value;
 }
+// Recovery compares against the failure. A release, deployment or build
+// change compares against the last successful check, even if recovery is muted.
+export function eventBaselines(item, previous, next) {
+  if (
+    !next.issue &&
+    confirmed(previous) &&
+    previous.good &&
+    ["ios", "android", "vercel", "expo"].includes(item.kind) &&
+    previous.good.value !== next.value
+  ) {
+    return [previous, previous.good];
+  }
+  return [previous];
+}
 const labels = {
   ios: "Phiên bản cuối",
   android: "Phiên bản cuối",

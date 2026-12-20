@@ -3,6 +3,7 @@ import { check } from "./check.mjs";
 import {
   baseline,
   channels,
+  eventBaselines,
   notification,
   notify,
   settle,
@@ -423,12 +424,16 @@ export class Monitor extends DurableObject {
       item.due = next.time + item.interval * 1000;
       item.samples = [...item.samples, !next.issue].slice(-24);
       if (!(!old && !next.issue) && !shouldNotify(old, next, true)) continue;
-      const before = next.issue ? next.good : baseline(old);
       const title = item.name + " · " + services[item.kind][0];
-      const detail = (before ? label(before) + " → " : "") + label(next);
-      s.events = [{ title, detail, time: next.time }, ...s.events].slice(0, 80);
-      const alert = notification(item, old, next, s.types, hooks(s));
-      if (alert) {
+      for (const prior of eventBaselines(item, old, next)) {
+        const before = next.issue ? next.good : baseline(prior);
+        const detail = (before ? label(before) + " → " : "") + label(next);
+        s.events = [{ title, detail, time: next.time }, ...s.events].slice(
+          0,
+          80,
+        );
+        const alert = notification(item, prior, next, s.types, hooks(s));
+        if (!alert) continue;
         s.outbox.push({
           uid,
           id: crypto.randomUUID(),

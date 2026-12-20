@@ -324,3 +324,65 @@ test("Apple blocks delay only Lookup by 2,3,4,5 intervals, then reset", async (t
   blocked = true;
   assert.equal((await probe(item)).lookup.until, now + 240000);
 });
+
+import { eventBaselines } from "./discord.mjs";
+test("a confirmed outage can recover and report a change independently", () => {
+  const hooks = {
+    uptime: "test",
+    releases: "test",
+    deployments: "test",
+    builds: "test",
+  };
+  for (const [kind, target] of Object.entries({
+    ios: "releases",
+    android: "releases",
+    vercel: "deployments",
+    expo: "builds",
+  })) {
+    const source = { kind, name: "Aware", id: "123" };
+    const good = { value: "2.8.0", time: 1000 };
+    const next = { value: "2.9.0", time: 5000 };
+    const failed = {
+      issue: true,
+      value: "HTTP 403",
+      threshold: 3,
+      fails: 3,
+      good,
+      time: 4000,
+    };
+    const alerts = (previous, types = ["recovery", "change"]) =>
+      eventBaselines(source, previous, next)
+        .map((before) => notification(source, before, next, types, hooks))
+        .filter(Boolean);
+    const both = alerts(failed);
+    assert.deepEqual(
+      both.map((a) => a.target),
+      ["uptime", target],
+    );
+    assert.match(JSON.stringify(both[1].embed), /2\.8\.0/);
+    assert.match(JSON.stringify(both[1].embed), /2\.9\.0/);
+    assert.deepEqual(
+      alerts(failed, ["change"]).map((a) => a.target),
+      [target],
+    );
+    assert.deepEqual(
+      alerts(failed, ["recovery"]).map((a) => a.target),
+      ["uptime"],
+    );
+    assert.deepEqual(
+      alerts({ ...failed, good: next }).map((a) => a.target),
+      ["uptime"],
+    );
+    assert.deepEqual(
+      alerts({ ...failed, good: undefined }).map((a) => a.target),
+      ["uptime"],
+    );
+    assert.deepEqual(
+      alerts({ ...failed, fails: 1 }).map((a) => a.target),
+      [target],
+    );
+    assert.deepEqual(alerts(next), []);
+    source.alerts = false;
+    assert.deepEqual(alerts(failed), []);
+  }
+});
