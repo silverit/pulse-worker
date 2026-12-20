@@ -428,7 +428,7 @@ export class Monitor extends DurableObject {
       for (const prior of eventBaselines(item, old, next)) {
         const before = next.issue ? next.good : baseline(prior);
         const detail = (before ? label(before) + " → " : "") + label(next);
-        s.events = [{ title, detail, time: next.time }, ...s.events].slice(
+        s.events = [{ uid, title, detail, time: next.time }, ...s.events].slice(
           0,
           80,
         );

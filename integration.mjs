@@ -139,6 +139,7 @@ try {
   await until(() => messages.length === 2, 5000);
   const s = await (await post("read")).json();
   assert.equal(s.events.length, 3);
+  assert.ok(s.events.every((event) => event.uid === s.items[0].uid));
   assert.equal(s.items[0].result.issue, undefined);
   assert.ok(!JSON.stringify(s).includes("test-only"));
   assert.ok(!JSON.stringify(s).includes("discord.com"));
